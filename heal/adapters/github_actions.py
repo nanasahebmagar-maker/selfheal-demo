@@ -53,8 +53,10 @@ class GitHubActions:
 
     def commit(self, sha: str) -> dict:
         c = self._req("GET", f"/commits/{sha}").json()
+        author = c.get("author") or {}
         return {"sha": sha[:7], "message": c["commit"]["message"].splitlines()[0],
-                "author": (c.get("author") or {}).get("login") or c["commit"]["author"]["name"],
+                "author": author.get("login") or c["commit"]["author"]["name"],
+                "author_login": author.get("login", ""),
                 "files": [f["filename"] for f in c.get("files", [])][:50]}
 
     # ---------------- actions ----------------
@@ -75,11 +77,18 @@ class GitHubActions:
         self._req("POST", f"/actions/workflows/{self.workflow}/dispatches", json={"ref": ref, "inputs": inputs or {}})
 
     # ---------------- escalation ----------------
-    def open_issue(self, title: str, body: str, labels: list[str]) -> str:
+    def open_issue(self, title: str, body: str, labels: list[str], assignees: list[str] | None = None) -> str:
         existing = self._req("GET", "/issues", params={"state": "open", "labels": ",".join(labels), "per_page": 50}).json()
         for i in existing:
             if i["title"] == title:
                 self._req("POST", f"/issues/{i['number']}/comments", json={"body": body})
                 return f"commented on existing issue #{i['number']}: {i['html_url']}"
-        i = self._req("POST", "/issues", json={"title": title, "body": body, "labels": labels}).json()
-        return f"opened issue #{i['number']}: {i['html_url']}"
+        payload = {"title": title, "body": body, "labels": labels}
+        try:
+            i = self._req("POST", "/issues", json={**payload, **({"assignees": assignees} if assignees else {})}).json()
+        except requests.HTTPError as e:
+            if not assignees or e.response is None or e.response.status_code != 422:
+                raise
+            i = self._req("POST", "/issues", json=payload).json()      # author can't be assigned in this repo
+        who = [a["login"] for a in i.get("assignees") or []]
+        return f"opened issue #{i['number']}: {i['html_url']}" + (f" (assigned to {', '.join(who)})" if who else "")

@@ -53,7 +53,7 @@ def handle(ctx, llm: LLM, inc: Incident, execute: bool) -> str:
                 outcome, reason = "dry_run", f"would ask a human to approve {action}"
                 break
             ok = approval.ask(f"{inc.key}: {action} {_p(params)} - {rca['root_cause']}")
-            mem.audit(inc.key, "approval", approved=ok)
+            mem.audit(inc.key, "approval", approved=ok, approver=approval.channel())
             if not ok:
                 reason = f"human declined {action}"
                 say("approve", "declined")
@@ -73,8 +73,8 @@ def handle(ctx, llm: LLM, inc: Incident, execute: bool) -> str:
         if ok:
             outcome = "resolved"
             if action == "argocd_rollback":
-                _escalate(ctx, inc, rca, "Rolled back; git main still points at the bad commit. Revert or fix it before the "
-                                         "next sync.", trail, follow_up=True)
+                say("escalate", _escalate(ctx, inc, rca, "Rolled back; git main still points at the bad commit. Revert or "
+                                                         "fix it before the next sync.", trail, follow_up=True))
             break
         # loop back to decide: the attempt limit now turns a second try into an escalation
 
@@ -98,21 +98,42 @@ def _p(params: dict) -> str:
     return "(" + ", ".join(f"{k}={v}" for k, v in params.items() if v is not None) + ")"
 
 
+def _commit_author(ctx, inc: Incident) -> str:
+    """GitHub login of the author of the commit behind the incident, read from GitHub (never from the model).
+    Jenkins/Airflow victims have no commit of their own, so they get no assignee."""
+    if not ctx.github:
+        return ""
+    sha = ((inc.facts.get("run") or {}).get("sha") if inc.source == "github"
+           else (inc.facts.get("argocd") or {}).get("revision") if inc.source == "deploy" else "")
+    if not sha or sha == "unknown":
+        return ""
+    try:
+        return ctx.github.commit(sha).get("author_login", "")
+    except Exception:
+        return ""
+
+
 def _escalate(ctx, inc: Incident, rca: dict, reason: str, trail: list[str], follow_up: bool = False) -> str:
     title = f"[heal-agent] {'follow-up: ' if follow_up else ''}{rca['signature']}"[:240]
     rb = RUNBOOK.get(rca["proposed_action"], {}).get("id", "-")
+    author = _commit_author(ctx, inc)
     body = "\n".join([
         f"**Incident** `{inc.key}` from **{inc.source}**: {inc.title}", inc.url and f"Link: {inc.url}", "",
-        f"**Category:** {rca['category']}  |  **Confidence:** {rca['confidence']}  |  **Suggested owner:** {rca['owner']}",
+        f"**Category:** {rca['category']}  |  **Confidence:** {rca['confidence']}  |  **Suggested owner:** {rca['owner']}"
+        + (f"  |  **Commit author:** @{author}" if author else ""),
         f"**Root cause:** {rca['root_cause']}", f"**Evidence:** {rca['evidence']}", "",
         f"**Agent proposal:** `{rca['proposed_action']}` ({rb}) {_p(rca['params'])} - {rca['why']}",
         f"**Why a human is needed:** {reason}", "",
         "**Actions taken:**", *(f"- {t}" for t in trail or ["none"]), "",
         "_Opened by the self-healing agent. Audit trail: runtime/audit.jsonl._"])
+    result = "escalation printed to stdout"
     if ctx.settings.escalation == "github_issue" and ctx.github:
         try:
-            return ctx.github.open_issue(title, body, ["heal-agent"])
+            result = ctx.github.open_issue(title, body, ["heal-agent"], assignees=[author] if author else None)
         except Exception as e:
             print(f"  ! could not open GitHub issue ({e}); printing instead")
-    print("\n" + title + "\n" + body + "\n")
-    return "escalation printed to stdout"
+            print("\n" + title + "\n" + body + "\n")
+    else:
+        print("\n" + title + "\n" + body + "\n")
+    ctx.memory.audit(inc.key, "escalate", follow_up=follow_up, reason=reason, assignee=author or None, result=result)
+    return result

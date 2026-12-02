@@ -27,3 +27,12 @@ jobs:
           FLAKY: ${{ inputs.flaky && '1' || '0' }}
           FLAKY_ATTEMPT: ${{ github.run_attempt }}
         run: python -m pytest -q tests
+  agent-safety-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install pytest pyyaml requests python-dotenv
+      - name: guard and workflow tests (offline, no model, no network)
+        run: python -m pytest -q tests

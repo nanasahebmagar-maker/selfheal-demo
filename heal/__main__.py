@@ -4,6 +4,9 @@ python -m heal scan   [--execute]             find failures in all systems and h
 python -m heal watch  [--execute] [--every N] scan forever (a poller / daemon)
 python -m heal handle --source S --ref R [--execute]
                                               one incident, e.g. from a pipeline's on-failure step
+python -m heal check  --action A --params JSON [--signature S]
+                                              ask the guard about one action against the LIVE systems (read-only)
+python -m heal report [--out FILE]            success-criteria report from the audit trail and memory
 
 Without --execute nothing is changed: the agent investigates and shows what the guard would allow.
 """
@@ -85,17 +88,37 @@ def doctor() -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(prog="python -m heal", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["doctor", "scan", "watch", "handle"])
+    ap.add_argument("command", choices=["doctor", "scan", "watch", "handle", "check", "report"])
     ap.add_argument("--execute", action="store_true", help="actually run approved actions and open tickets")
     ap.add_argument("--source", choices=["deploy", "github", "jenkins", "airflow"])
     ap.add_argument("--ref", help="run id / build number / dag_run_id")
     ap.add_argument("--sources", help="comma list, overrides HEAL_SOURCES")
     ap.add_argument("--every", type=int, default=60, help="watch interval, seconds")
+    ap.add_argument("--action", help="check: the action to ask the guard about")
+    ap.add_argument("--params", default="{}", help="check: action parameters as JSON")
+    ap.add_argument("--signature", default="manual guard check", help="check: failure signature (for memory)")
+    ap.add_argument("--out", help="report: write markdown (and .json) here instead of printing")
     a = ap.parse_args()
     if a.sources:
         SETTINGS.sources = [s.strip() for s in a.sources.split(",")]
     if a.command == "doctor":
         return doctor()
+    if a.command == "report":
+        from pathlib import Path
+        from heal.report import main as report
+        return report(SETTINGS.runtime_dir, Path(a.out) if a.out else None)
+    if a.command == "check":
+        import json
+        from heal.policy import guard
+        if not a.action:
+            ap.error("check needs --action")
+        ctx = build_context(SETTINGS)
+        params = json.loads(a.params)
+        d = guard(a.action, params, ctx, f"guard-check:{a.action}", a.signature)
+        ctx.memory.audit(f"guard-check:{a.action}", "guard_check", action=a.action, params=params,
+                         verdict=d.verdict, reason=d.reason)
+        print(f"  guard check  {a.action} {params}\n  -> {d.verdict.upper()}: {d.reason}")
+        return 0
 
     from heal.agent import LLM
     from heal.detect import detect_all, incident_for

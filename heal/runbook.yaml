@@ -4,6 +4,12 @@
 #
 #   risk/mode     low+auto runs without a human; medium+approval always waits for one
 #   max_attempts  per incident; a failed fix loops back to the guard, which then escalates
+#   params        name -> regex the value must fully match (anything else, e.g. "123; rm -rf /", is denied)
+#
+# The file is validated when the agent starts (heal/policy.py: validate_runbook); a broken
+# runbook stops the agent instead of silently allowing or skipping something.
+
+version: 2
 
 actions:
   gha_rerun_failed_jobs:
@@ -12,7 +18,8 @@ actions:
     risk: low
     mode: auto
     max_attempts: 1
-    params: [run_id]
+    params:
+      run_id: '^[1-9][0-9]{0,18}$'
     when: >-
       A GitHub Actions job failed for a transient or flaky reason (timeout, network, cold cache)
       and the triggering commit did not change code. Re-runs only the failed jobs.
@@ -27,7 +34,8 @@ actions:
     risk: low
     mode: auto
     max_attempts: 1
-    params: [build_number]
+    params:
+      build_number: '^[1-9][0-9]{0,9}$'
     when: >-
       A Jenkins build failed for a transient reason (flaky test, or the smoke stage hit a
       dependency that was unhealthy and is healthy now). Rebuilds with the same parameters.
@@ -41,7 +49,8 @@ actions:
     risk: medium
     mode: approval
     max_attempts: 1
-    params: [history_id]
+    params:
+      history_id: '^[0-9]{1,9}$'
     when: >-
       The service breaches its smoke budget right after an Argo CD sync. Roll back to the
       previous history entry (the last known good revision). Git still points at the bad
@@ -58,7 +67,8 @@ actions:
     risk: low
     mode: auto
     max_attempts: 1
-    params: [dag_run_id]
+    params:
+      dag_run_id: '^[A-Za-z0-9_.:+\-]{1,250}$'
     when: >-
       A DAG run failed because a downstream dependency (traffic-api) was failing, and the
       dependency is healthy now. Clears the failed tasks so the scheduler re-runs them.

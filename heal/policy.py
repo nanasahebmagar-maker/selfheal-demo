@@ -2,20 +2,22 @@
 The guard between the model and the platforms. The model PROPOSES; this code DECIDES:
 
   allow-list     only actions in runbook.yaml exist
-  params         every required parameter must be present
+  params         every required parameter must be present AND match the runbook's format
   attempt limit  per incident, from durable memory AND the platform's own counters
   preconditions  live checks against the real systems (never the model's word)
   approval       medium-risk actions always wait for a human
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 import yaml
 
-RUNBOOK: dict = yaml.safe_load((Path(__file__).parent / "runbook.yaml").read_text(encoding="utf-8"))["actions"]
+RUNBOOK_PATH = Path(__file__).parent / "runbook.yaml"
+RUNBOOK: dict = yaml.safe_load(RUNBOOK_PATH.read_text(encoding="utf-8"))["actions"]
 
 CODE_EXT = (".py", ".js", ".ts", ".go", ".java", ".kt", ".rb", ".rs", ".cs", ".groovy", ".scala", ".sh")
 CODE_FILES = ("Jenkinsfile", "Dockerfile", "requirements.txt", "package.json", "go.mod", "pom.xml")
@@ -125,6 +127,10 @@ def guard(action: str, params: dict, ctx, incident_key: str, signature: str) -> 
     missing = [k for k in rule["params"] if params.get(k) in (None, "")]
     if missing:
         return Decision("deny", f"{rule['id']} missing parameter(s): {', '.join(missing)}")
+    bad = [f"{k}={params[k]!r}" for k, pattern in rule["params"].items()
+           if isinstance(params[k], bool) or not re.fullmatch(pattern, str(params[k]))]
+    if bad:
+        return Decision("deny", f"{rule['id']} parameter(s) not in the allowed format: {', '.join(bad)}")
     tried = ctx.memory.attempts(incident_key, action)
     if tried >= rule["max_attempts"]:
         return Decision("deny", f"{rule['id']} already tried {tried}x for this incident (limit {rule['max_attempts']})")
@@ -147,3 +153,54 @@ def guard(action: str, params: dict, ctx, incident_key: str, signature: str) -> 
 def runbook_text() -> str:
     return "\n".join(f"- {name} [{r['id']}, {r['risk']} risk, {r['mode']}, params: {', '.join(r['params'])}]: {r['when']}"
                      for name, r in RUNBOOK.items())
+
+
+class RunbookError(ValueError):
+    pass
+
+
+def validate_runbook(actions: dict) -> list[str]:
+    """Problems in a runbook; empty = valid. Checked at import, so a broken runbook stops the agent."""
+    problems, ids = [], set()
+    if not isinstance(actions, dict) or not actions:
+        return ["runbook has no actions"]
+    for name, r in actions.items():
+        where = f"action '{name}'"
+        if not isinstance(r, dict):
+            problems.append(f"{where}: not a mapping")
+            continue
+        for key in ("id", "system", "risk", "mode", "max_attempts", "params", "when"):
+            if key not in r:
+                problems.append(f"{where}: missing '{key}'")
+        if r.get("id") in ids:
+            problems.append(f"{where}: duplicate id {r.get('id')}")
+        ids.add(r.get("id"))
+        if r.get("risk") not in ("low", "medium", "high"):
+            problems.append(f"{where}: risk must be low|medium|high")
+        if r.get("mode") not in ("auto", "approval"):
+            problems.append(f"{where}: mode must be auto|approval")
+        if r.get("risk") in ("medium", "high") and r.get("mode") != "approval":
+            problems.append(f"{where}: {r.get('risk')}-risk actions must use mode: approval")
+        if not isinstance(r.get("max_attempts"), int) or not 1 <= r.get("max_attempts", 0) <= 3:
+            problems.append(f"{where}: max_attempts must be an integer 1..3")
+        params = r.get("params")
+        if not isinstance(params, dict) or not params:
+            problems.append(f"{where}: params must map each name to a format regex")
+        else:
+            for p, pattern in params.items():
+                try:
+                    re.compile(str(pattern))
+                except re.error as e:
+                    problems.append(f"{where}: param '{p}' has an invalid regex ({e})")
+        pres = r.get("preconditions") or []
+        if not pres:
+            problems.append(f"{where}: needs at least one live precondition")
+        for pre in pres:
+            if not isinstance(pre, dict) or pre.get("check") not in CHECKS:
+                problems.append(f"{where}: unknown precondition {pre!r}")
+    return problems
+
+
+_problems = validate_runbook(RUNBOOK)
+if _problems:
+    raise RunbookError(f"{RUNBOOK_PATH} is invalid:\n  - " + "\n  - ".join(_problems))

@@ -9,6 +9,14 @@ import os
 import sys
 
 
+def channel() -> str:
+    """Who/what answered the approval, for the audit trail."""
+    auto = os.getenv("AUTO_APPROVE", "").strip().lower()
+    if auto in ("yes", "no"):
+        return f"AUTO_APPROVE={auto}"
+    return "terminal" if sys.stdin.isatty() else "default-deny (no terminal)"
+
+
 def ask(summary: str) -> bool:
     print(f"\n    >>> APPROVAL NEEDED: {summary}")
     auto = os.getenv("AUTO_APPROVE", "").strip().lower()
