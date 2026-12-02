@@ -4,7 +4,7 @@ python -m heal scan   [--execute]             find failures in all systems and h
 python -m heal watch  [--execute] [--every N] scan forever (a poller / daemon)
 python -m heal handle --source S --ref R [--execute]
                                               one incident, e.g. from a pipeline's on-failure step
-python -m heal check  --action A --params JSON [--signature S]
+python -m heal check  --action A [--param K=V ...] [--signature S]
                                               ask the guard about one action against the LIVE systems (read-only)
 python -m heal report [--out FILE]            success-criteria report from the audit trail and memory
 
@@ -95,7 +95,8 @@ def main() -> int:
     ap.add_argument("--sources", help="comma list, overrides HEAL_SOURCES")
     ap.add_argument("--every", type=int, default=60, help="watch interval, seconds")
     ap.add_argument("--action", help="check: the action to ask the guard about")
-    ap.add_argument("--params", default="{}", help="check: action parameters as JSON")
+    ap.add_argument("--param", action="append", default=[], metavar="KEY=VALUE",
+                    help="check: an action parameter (repeatable); digits become integers")
     ap.add_argument("--signature", default="manual guard check", help="check: failure signature (for memory)")
     ap.add_argument("--out", help="report: write markdown (and .json) here instead of printing")
     a = ap.parse_args()
@@ -108,12 +109,14 @@ def main() -> int:
         from heal.report import main as report
         return report(SETTINGS.runtime_dir, Path(a.out) if a.out else None)
     if a.command == "check":
-        import json
         from heal.policy import guard
         if not a.action:
             ap.error("check needs --action")
+        params = {}
+        for kv in a.param:
+            k, _, v = kv.partition("=")
+            params[k.strip()] = int(v) if v.strip().isdigit() else v
         ctx = build_context(SETTINGS)
-        params = json.loads(a.params)
         d = guard(a.action, params, ctx, f"guard-check:{a.action}", a.signature)
         ctx.memory.audit(f"guard-check:{a.action}", "guard_check", action=a.action, params=params,
                          verdict=d.verdict, reason=d.reason)

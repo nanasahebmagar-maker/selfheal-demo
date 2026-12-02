@@ -82,7 +82,8 @@ def compute(events: list[dict]) -> dict:
                 auto_resolved += 1
         esc = _first(ev, "escalate", follow_up=False)
         if esc:
-            owner_times.append({"incident": ep["incident"], "seconds": (_ts(esc["ts"]) - start).total_seconds(),
+            owner_times.append({"incident": ep["incident"], "source": ep["source"],
+                                "seconds": (_ts(esc["ts"]) - start).total_seconds(),
                                 "assignee": esc.get("assignee"), "result": esc.get("result")})
     return {"episodes": eps, "executed": executed, "actions": actions, "compliant": compliant, "mttr": mttr,
             "owner": owner_times, "declines": declines, "denials": denials,
@@ -100,6 +101,7 @@ def render(m: dict, db_path: Path | None = None) -> str:
     for ep in m["executed"]:
         outcomes[ep["outcome"]] = outcomes.get(ep["outcome"], 0) + 1
     assigned = sum(1 for o in m["owner"] if o["assignee"])
+    with_commit = sum(1 for o in m["owner"] if o.get("source") in ("github", "deploy"))
     lines = [
         "# Self-healing agent: success-criteria report", "",
         f"Generated {datetime.now().isoformat(timespec='seconds')} from the audit trail "
@@ -114,7 +116,8 @@ def render(m: dict, db_path: Path | None = None) -> str:
         f"| Auto-resolution rate (resolved with no human step / executed incidents) | "
         f"{m['auto_resolved']}/{n_exec}; {m['auto_resolved'] + m['approved_resolved']}/{n_exec} including approved actions |",
         f"| Time to owner (detect -> escalation issue with diagnosis) | {_stats([o['seconds'] for o in m['owner']])}; "
-        f"{assigned}/{len(m['owner'])} assigned to the commit author |",
+        f"{assigned}/{with_commit} escalations caused by a commit were assigned to its author "
+        f"(Jenkins/Airflow victims have no commit of their own) |",
         f"| Manual re-runs avoided (validated re-runs/rebuilds/clears done by the agent) | "
         f"{sum(1 for a in m['actions'] if a['action'] != 'argocd_rollback')} |",
         f"| Human 'no' respected (no action executed after a decline) | "

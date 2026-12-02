@@ -40,7 +40,11 @@ detect (all systems) -> recall memory -> investigate (Claude + read-only tools) 
   real system: GitHub's own `run_attempt`, the commit's changed files, the live service probe, Argo CD
   history, the Airflow run state. If a system can't be reached, the precondition can't be checked, and
   the action is **denied**.
-- **The runbook is data:** `heal/runbook.yaml`. Teams edit YAML, not Python.
+- **The runbook is data:** `heal/runbook.yaml`. Teams edit YAML, not Python. Each parameter carries a format
+  regex (a shell-injected id is denied), and the runbook is validated at start-up (medium/high risk must need
+  approval, every precondition must exist, ...): a broken runbook stops the agent.
+- **Escalations** become GitHub issues assigned to the author of the commit behind the failure (read from GitHub,
+  not from the model). Escalations and the approver of every decision are written to the audit trail.
 - **Cross-system root cause:** the detector order puts the deploy monitor first. A bad deploy is
   rolled back *before* the Jenkins smoke failure and the Airflow failure it caused. When the guard
   then checks those two, the dependency is healthy again, so a rebuild or clear is allowed.
@@ -76,6 +80,10 @@ then `--execute`.
 - Dry run (investigates, shows the guard verdicts, changes nothing): `python -m heal scan`
 - For real (asks you before medium-risk actions): `python -m heal scan --execute`
 - Unattended runs: set `AUTO_APPROVE=yes` or `AUTO_APPROVE=no` in `.env`.
+- Ask the guard about one action against the live systems (read-only):
+  `python -m heal check --action gha_rerun_failed_jobs --param run_id=123`
+- Success-criteria report (MTTR, compliance, time to owner, declines respected) from the audit trail:
+  `python -m heal report --out runtime/report.md`
 
 | Scenario | What really happens | Expected agent outcome |
 |---|---|---|
@@ -119,7 +127,7 @@ heal/                    the agent
   policy.py              the guard and its live precondition checks
   agent.py               investigation loop (read-only tools, submit_rca); Anthropic or OpenAI backend
   workflow.py            decide -> approve -> execute -> validate -> escalate -> learn
-  detect.py, actions.py, tools.py, memory.py, redact.py, approval.py, __main__.py
+  detect.py, actions.py, tools.py, memory.py, redact.py, approval.py, report.py, __main__.py
 service/                 traffic-api (app, tests, smoke check, k8s manifests Argo CD deploys)
 jenkins/                 Jenkins image, JCasC, Jenkinsfile
 airflow/dags/            traffic_probe_daily
